@@ -1,4 +1,5 @@
 const saveButton = document.querySelector('.btn[data-push-save]');
+const saveHintElement = document.getElementById('fl-push-save-hint');
 
 const fileInputs = {
   googleServices: document.getElementById('fl-push-google-services-file'),
@@ -23,10 +24,6 @@ const renderTimestamps = ({ googleServicesTimestamp, serviceAccountTimestamp }) 
   if (serviceAccountTimestamp) {
     uploadTimestampElements.serviceAccount.innerHTML = new Date(serviceAccountTimestamp).toLocaleString();
   }
-
-  if (googleServicesTimestamp && serviceAccountTimestamp) {
-    saveButton.removeAttribute('disabled');
-  }
 }
 
 let previousState = {};
@@ -44,7 +41,55 @@ const onLoadPushNotificationData = (data) => {
   previousState = structuredClone(data);
   state.formData = data;
   renderTimestamps(previousState);
+  updateSaveState();
 }
+
+const SAVE_HINT_MESSAGE = {
+  GOOGLE_SERVICES_MISSING: 'Upload your google-services.json file (step 3) before saving.',
+  SERVICE_ACCOUNT_MISSING: 'Upload your Firebase service account key (step 5) before saving.'
+};
+
+// submissions are global variables defined in interface.js and assigned asynchronously, so read them when needed
+const getLoadedSubmissions = () => [
+  window.appStoreSubmission,
+  window.enterpriseSubmission
+].filter(submission => submission && submission.data);
+
+// apps saved before timestamps existed only have the firebase file on their submissions
+const isGoogleServicesFileSaved = () => !!previousState.googleServicesTimestamp
+  || getLoadedSubmissions().some(submission => submission.data['fl-store-firebase'] || submission.data['fl-ent-firebase']);
+
+const isServiceAccountFileSaved = () => !!previousState.serviceAccountTimestamp || previousState.fcm === true;
+
+// a file is ready if it was validated in this session, or was saved before and no invalid file replaced it
+const isFileReady = (isValidInSession, isSaved) => isValidInSession === true || (isSaved && isValidInSession !== false);
+
+const getSaveReadiness = () => ({
+  googleServices: isFileReady(state.isGoogleServicesFileValid, isGoogleServicesFileSaved()),
+  serviceAccount: isFileReady(state.isServiceAccountFileValid, isServiceAccountFileSaved())
+});
+
+// FCM needs both google-services.json and the service account key, so Save is only enabled when both are ready
+const updateSaveState = () => {
+  const { googleServices, serviceAccount } = getSaveReadiness();
+  const canSave = googleServices && serviceAccount;
+
+  if (canSave) saveButton.removeAttribute('disabled');
+  else saveButton.setAttribute('disabled', true);
+
+  if (!saveHintElement) return canSave;
+
+  // only name the missing file when the other one is ready
+  let hint = '';
+
+  if (googleServices && !serviceAccount) hint = SAVE_HINT_MESSAGE.SERVICE_ACCOUNT_MISSING;
+  if (!googleServices && serviceAccount) hint = SAVE_HINT_MESSAGE.GOOGLE_SERVICES_MISSING;
+
+  saveHintElement.textContent = hint;
+  saveHintElement.classList.toggle('hidden', !hint);
+
+  return canSave;
+};
 
 const FILE_VALIDATION_MESSAGE = {
   SUCCESS: 'File is valid',
@@ -93,8 +138,7 @@ const validateGoogleServicesFile = async (file) => {
       state.formData.googleServicesTimestamp = new Date().getTime();
     }
 
-    if (!state.isGoogleServicesFileValid || state.isServiceAccountFileValid === false) saveButton.setAttribute('disabled', true);
-    else saveButton.removeAttribute('disabled');
+    updateSaveState();
   });
 
   fileReader.readAsText(file);
@@ -119,7 +163,7 @@ const validateServiceAccountFile = async (file) => {
       state.isServiceAccountFileValid = false;
       validationMessageElement.innerHTML = FILE_VALIDATION_MESSAGE.ERROR;
       validationMessageElement.classList.toggle('text-danger', !state.isServiceAccountFileValid );
-      saveButton.setAttribute('disabled', true);
+      updateSaveState();
 
       return;
     }
@@ -173,8 +217,7 @@ const validateServiceAccountFile = async (file) => {
       }
     }
 
-    if (!state.isServiceAccountFileValid || state.isGoogleServicesFileValid === false) saveButton.setAttribute('disabled', true);
-    else saveButton.removeAttribute('disabled');
+    updateSaveState();
   });
 
   fileReader.readAsText(file);
@@ -225,6 +268,9 @@ const saveWidgetInstanceData = async () => {
 }
 
 const savePushData = async () => {
+  // Save is a div, so clicks still fire while it is disabled
+  if (!updateSaveState()) return;
+
   const googleServicesFileChanged = previousState.googleServicesTimestamp !== state.formData.googleServicesTimestamp;
   const serviceAccountFileChanged = previousState.serviceAccountTimestamp !== state.formData.serviceAccountTimestamp;
 
